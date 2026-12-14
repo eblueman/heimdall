@@ -110,6 +110,8 @@ object SmsRoleHelper {
     fun readExistingInboxMessages(
         context: Context,
         rules: List<com.heimdall.app.data.SpamRule> = emptyList(),
+        senderRules: List<com.heimdall.app.data.SenderRule> = emptyList(),
+        filterActive: Boolean = true,
         limit: Int = 10000
     ): List<com.heimdall.app.data.InspectedMessage> {
         val messages = mutableListOf<com.heimdall.app.data.InspectedMessage>()
@@ -141,9 +143,11 @@ object SmsRoleHelper {
                     val timestamp = if (dateIndex != -1) it.getLong(dateIndex) else System.currentTimeMillis()
                     val isRead = if (readIndex != -1) it.getInt(readIndex) == 1 else true
 
+                    val trustedOrUnverified = ContactsProtectionHelper.isContactOrCannotVerify(context, sender)
                     val strippedBody = SpamRuleHelper.stripInvisibleChars(body)
-                    val matchedRule = SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)
-                    val matchedKeyword = matchedRule?.pattern
+                    val bodyMatch = if (filterActive && !trustedOrUnverified) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
+                    val senderMatch = if (filterActive && !trustedOrUnverified) SenderRuleHelper.matches(sender, senderRules)?.let { "Sender: " + it.pattern } else null
+                    val matchedKeyword = senderMatch ?: bodyMatch
                     val isSpam = matchedKeyword != null
 
                     val category = CategoryHelper.detectCategory(sender, body, isSpam).name

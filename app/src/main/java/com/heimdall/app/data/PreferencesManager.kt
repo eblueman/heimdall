@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableLongStateOf
+import com.heimdall.app.util.ContactsProtectionHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.SpamRuleHelper
 import kotlinx.coroutines.*
@@ -26,8 +27,16 @@ data class SpamRule(
     val isRegex: Boolean = false
 )
 
+data class SenderRule(val pattern: String, val matchType: String) {
+    companion object {
+        const val MATCH_EXACT = "EXACT"
+        const val MATCH_PREFIX = "PREFIX"
+    }
+}
+
 class PreferencesManager(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences("heimdall_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences("heimdall_prefs", Context.MODE_PRIVATE)
 
     companion object {
         val messagesVersion = mutableLongStateOf(0L)
@@ -41,6 +50,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_MASTER_ACTIVE = "master_active"
         private const val KEY_KEYWORDS = "filtered_keywords"
         private const val KEY_REGEX_KEYWORDS = "filtered_regex_keywords"
+        private const val KEY_SENDER_RULES = "filtered_sender_rules"
         private const val KEY_BLOCKED_COUNT = "blocked_count"
         private const val KEY_INSPECTED_LOGS = "inspected_logs"
         private const val KEY_LAST_SPAM_CLEANUP = "last_spam_cleanup"
@@ -84,6 +94,35 @@ class PreferencesManager(context: Context) {
         val normal = getKeywords().map { SpamRule(pattern = it, isRegex = false) }
         val regex = getRegexKeywords().map { SpamRule(pattern = it, isRegex = true) }
         return (normal + regex).sortedBy { it.pattern.lowercase() }
+    }
+
+    fun getSenderRules(): List<SenderRule> {
+        return prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty().mapNotNull { item ->
+            val split = item.split("|", limit = 2)
+            if (split.size != 2 || split[1].isBlank()) null
+            else if (split[0] != SenderRule.MATCH_EXACT && split[0] != SenderRule.MATCH_PREFIX) null
+            else SenderRule(split[1], split[0])
+        }
+    }
+
+    fun addSenderRule(pattern: String, matchType: String): Boolean {
+        if (matchType != SenderRule.MATCH_EXACT && matchType != SenderRule.MATCH_PREFIX) return false
+        val normalized = com.heimdall.app.util.SenderRuleHelper.normalizeAddress(pattern)
+        if (normalized.isEmpty()) return false
+        val rules = HashSet(prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty())
+        if (!rules.add(matchType + "|" + normalized)) return false
+        prefs.edit().putStringSet(KEY_SENDER_RULES, rules).apply()
+        triggerReevaluation(150L)
+        return true
+    }
+
+    fun removeSenderRule(rule: SenderRule): Boolean {
+        val rules = HashSet(prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty())
+        val encoded = rule.matchType + "|" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(rule.pattern)
+        if (!rules.remove(encoded)) return false
+        prefs.edit().putStringSet(KEY_SENDER_RULES, rules).apply()
+        triggerReevaluation(150L)
+        return true
     }
 
     private val reevaluateScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -135,16 +174,16 @@ class PreferencesManager(context: Context) {
             val list = getInspectedMessagesInternal().toMutableList()
             var changed = false
             val compiledRules = SpamRuleHelper.compileRules(activeRules)
+            val senderRules = getSenderRules()
             val isFilterOn = isMasterActive()
 
             for (i in list.indices) {
                 val msg = list[i]
+                val trustedOrUnverified = ContactsProtectionHelper.isContactOrCannotVerify(appContext, msg.sender)
                 val strippedBody = SpamRuleHelper.stripInvisibleChars(msg.body)
-                val matched = if (isFilterOn) {
-                    SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern
-                } else {
-                    null
-                }
+                val bodyMatch = if (isFilterOn && !trustedOrUnverified) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
+                val senderMatch = if (isFilterOn && !trustedOrUnverified) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, senderRules)?.let { "Sender: " + it.pattern } else null
+                val matched = senderMatch ?: bodyMatch
                 val isSpam = matched != null
                 val newCategory = CategoryHelper.detectCategory(msg.sender, msg.body, isSpam).name
 
@@ -205,6 +244,31 @@ class PreferencesManager(context: Context) {
             val newToAdd = imported.filter { it.timestamp !in currentTimestamps }.map { it.copy(isRead = true) }
             val combined = (current + newToAdd).sortedByDescending { it.timestamp }
             val trimmed = if (combined.size > MAX_STORED_MESSAGES) combined.take(MAX_STORED_MESSAGES).toMutableList() else combined.toMutableList()
+            memoryMessagesCache = trimmed
+            saveMessagesAsync(trimmed)
+            notifyMessagesChanged()
+        }
+    }
+
+    /**
+     * Reconcile a fresh scan of the Android inbox with Heimdall's inspection feed.
+     * Provider-backed messages get their classification refreshed while local-only
+     * intercepted messages remain in the feed. Existing read state is preserved.
+     */
+    fun syncExistingInboxMessages(scanned: List<InspectedMessage>) {
+        if (scanned.isEmpty()) return
+        synchronized(cacheLock) {
+            val current = getInspectedMessagesInternal()
+            val scannedByKey = scanned.associateBy { it.timestamp to it.sender }
+            val currentKeys = current.map { it.timestamp to it.sender }.toSet()
+            val updated = current.map { existing ->
+                val fresh = scannedByKey[existing.timestamp to existing.sender]
+                if (fresh == null) existing else fresh.copy(isRead = existing.isRead)
+            }
+            val additions = scanned.filter { (it.timestamp to it.sender) !in currentKeys }
+                .map { it.copy(isRead = true) }
+            val merged = (updated + additions).sortedByDescending { it.timestamp }
+            val trimmed = merged.take(MAX_STORED_MESSAGES).toMutableList()
             memoryMessagesCache = trimmed
             saveMessagesAsync(trimmed)
             notifyMessagesChanged()

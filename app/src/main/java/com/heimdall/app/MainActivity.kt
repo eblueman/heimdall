@@ -64,7 +64,9 @@ import androidx.core.content.ContextCompat
 import com.heimdall.app.data.InspectedMessage
 import com.heimdall.app.data.PreferencesManager
 import com.heimdall.app.data.SpamRule
+import com.heimdall.app.data.SenderRule
 import com.heimdall.app.ui.theme.*
+import com.heimdall.app.util.ContactsProtectionHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.ClickableLinkifiedText
 import com.heimdall.app.util.MessageCategory
@@ -202,6 +204,21 @@ fun HeimdallApp(
     var spamRulesList by remember { mutableStateOf(prefsManager.getSpamRules()) }
     var isMasterActive by remember { mutableStateOf(prefsManager.isMasterActive()) }
     var isShowSpamInFeed by remember { mutableStateOf(prefsManager.isShowSpamInFeed()) }
+    var contactsPermissionGranted by remember { mutableStateOf(ContactsProtectionHelper.hasPermission(context)) }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        contactsPermissionGranted = granted
+        ContactsProtectionHelper.invalidateCache()
+        if (granted) {
+            prefsManager.triggerReevaluation(0L)
+            inspectedLogs = prefsManager.getInspectedMessages()
+            Toast.makeText(context, "Contact protection enabled", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Filtering stays disabled until contacts access is granted.", Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Single-permission launcher for notifications (Android 13+)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -288,7 +305,13 @@ fun HeimdallApp(
         if ((isDefaultSms || hasReadPermission) && !prefsManager.hasImportedFullSms()) {
             withContext(Dispatchers.IO) {
                 val rules = prefsManager.getSpamRules()
-                val oldMessages = SmsRoleHelper.readExistingInboxMessages(context, rules = rules, limit = PreferencesManager.MAX_STORED_MESSAGES)
+                val oldMessages = SmsRoleHelper.readExistingInboxMessages(
+                    context,
+                    rules = rules,
+                    senderRules = prefsManager.getSenderRules(),
+                    filterActive = prefsManager.isMasterActive(),
+                    limit = PreferencesManager.MAX_STORED_MESSAGES
+                )
                 if (oldMessages.isNotEmpty()) {
                     prefsManager.importInitialMessages(oldMessages)
                 }
@@ -479,6 +502,28 @@ fun HeimdallApp(
                 )
             }
             AppScreen.SETTINGS -> {
+                val refreshExistingMessages: () -> Unit = {
+                    val canReadInbox = isDefaultSms ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+                    if (!canReadInbox) {
+                        Toast.makeText(context, "Grant SMS access or set Heimdall as the default SMS app to recheck existing messages.", Toast.LENGTH_LONG).show()
+                    } else {
+                        coroutineScope.launch {
+                            val scanned = withContext(Dispatchers.IO) {
+                                SmsRoleHelper.readExistingInboxMessages(
+                                    context,
+                                    rules = prefsManager.getSpamRules(),
+                                    senderRules = prefsManager.getSenderRules(),
+                                    filterActive = prefsManager.isMasterActive(),
+                                    limit = PreferencesManager.MAX_STORED_MESSAGES
+                                )
+                            }
+                            prefsManager.syncExistingInboxMessages(scanned)
+                            inspectedLogs = prefsManager.getInspectedMessages()
+                            Toast.makeText(context, "Rechecked ${scanned.size} existing SMS messages", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 SettingsScreen(
                     prefsManager = prefsManager,
                     isMasterActive = isMasterActive,
@@ -490,6 +535,7 @@ fun HeimdallApp(
                         prefsManager.setMasterActive(enabled)
                         prefsManager.triggerReevaluation(0L)
                         inspectedLogs = prefsManager.getInspectedMessages()
+                        refreshExistingMessages()
                     },
                     onShowSpamInFeedToggle = { enabled ->
                         isShowSpamInFeed = enabled
@@ -498,6 +544,12 @@ fun HeimdallApp(
                     onKeywordsUpdated = {
                         spamRulesList = prefsManager.getSpamRules()
                         inspectedLogs = prefsManager.getInspectedMessages()
+                        refreshExistingMessages()
+                    },
+                    onFiltersUpdated = { refreshExistingMessages() },
+                    contactsPermissionGranted = contactsPermissionGranted,
+                    onRequestContactsPermission = {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     },
                     onDeleteAllSpam = {
                         val count = prefsManager.deleteAllSpam()
@@ -1691,6 +1743,9 @@ fun SettingsScreen(
     onMasterToggle: (Boolean) -> Unit,
     onShowSpamInFeedToggle: (Boolean) -> Unit,
     onKeywordsUpdated: () -> Unit,
+    onFiltersUpdated: () -> Unit,
+    contactsPermissionGranted: Boolean,
+    onRequestContactsPermission: () -> Unit,
     onDeleteAllSpam: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -1698,6 +1753,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var newKeywordText by remember { mutableStateOf("") }
+    var newSenderText by remember { mutableStateOf("") }
+    var senderMatchType by remember { mutableStateOf(SenderRule.MATCH_EXACT) }
+    var senderRulesList by remember { mutableStateOf(prefsManager.getSenderRules()) }
     var pendingRegexCandidate by remember { mutableStateOf<String?>(null) }
     val spamCount = remember(messages) { messages.count { it.isSpam } }
 
@@ -1863,6 +1921,50 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(vertical = 16.dp)
         ) {
+            // Contact protection is required before any filtering can run.
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, DarkBorder, RectangleShape),
+                    shape = RectangleShape,
+                    color = DarkSurface
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "// CONTACT PROTECTION",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = if (contactsPermissionGranted)
+                                "Contacts are protected. SMS from saved contacts are always exempt from filtering."
+                            else
+                                "Grant contacts access to identify trusted senders. Until then, Heimdall fails open and does not filter SMS.",
+                            fontSize = 12.sp,
+                            color = TextMuted,
+                            lineHeight = 17.sp
+                        )
+                        if (!contactsPermissionGranted) {
+                            Button(
+                                onClick = onRequestContactsPermission,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = YellowAccent,
+                                    contentColor = DarkBackground
+                                ),
+                                shape = RectangleShape
+                            ) {
+                                Text("ENABLE CONTACT PROTECTION", fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Master Active Switch
             item {
                 Surface(
@@ -2030,6 +2132,108 @@ fun SettingsScreen(
                                             Toast.makeText(context, "Removed '${rule.pattern}'", Toast.LENGTH_SHORT).show()
                                         }
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sender number filtering
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, DarkBorder, RectangleShape),
+                    shape = RectangleShape,
+                    color = DarkSurface
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "// SENDER FILTERS",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Block messages by sender number, independently of keyword rules.",
+                            fontSize = 12.sp,
+                            color = TextMuted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BasicTextField(
+                                value = newSenderText,
+                                onValueChange = { newSenderText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                modifier = Modifier.weight(1f).height(46.dp).background(DarkBackground)
+                                    .border(1.dp, DarkBorder, RectangleShape).padding(horizontal = 10.dp),
+                                decorationBox = { inner ->
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                                        if (newSenderText.isEmpty()) Text("e.g. +1 555 123 4567", color = TextMuted, fontSize = 12.sp)
+                                        inner()
+                                    }
+                                }
+                            )
+                            Button(
+                                onClick = {
+                                    val added = prefsManager.addSenderRule(newSenderText, senderMatchType)
+                                    if (added) {
+                                        senderRulesList = prefsManager.getSenderRules()
+                                        newSenderText = ""
+                                        keyboardController?.hide()
+                                        onFiltersUpdated()
+                                    }
+                                    Toast.makeText(context, if (added) "Sender rule added" else "Invalid or duplicate number", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = YellowAccent, contentColor = DarkBackground),
+                                shape = RectangleShape
+                            ) { Text("ADD", fontWeight = FontWeight.Black) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(SenderRule.MATCH_EXACT to "EXACT", SenderRule.MATCH_PREFIX to "PREFIX").forEach { option ->
+                                FilterChip(
+                                    selected = senderMatchType == option.first,
+                                    onClick = { senderMatchType = option.first },
+                                    label = { Text(option.second, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = YellowAccent,
+                                        selectedLabelColor = DarkBackground
+                                    )
+                                )
+                            }
+                        }
+                        if (senderRulesList.isEmpty()) {
+                            Text("No sender rules yet.", color = TextMuted, fontSize = 12.sp)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                senderRulesList.forEach { rule ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().background(DarkBackground).padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = (if (rule.matchType == SenderRule.MATCH_PREFIX) "PREFIX  " else "EXACT  ") + rule.pattern,
+                                            color = TextPrimary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = {
+                                            prefsManager.removeSenderRule(rule)
+                                            senderRulesList = prefsManager.getSenderRules()
+                                            onFiltersUpdated()
+                                        }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Remove sender rule", tint = TextMuted)
+                                        }
+                                    }
                                 }
                             }
                         }
