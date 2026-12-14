@@ -42,12 +42,12 @@ class SmsReceiver : BroadcastReceiver() {
         if (messages.isNullOrEmpty()) return
 
         val sender = messages[0].displayOriginatingAddress ?: "Unknown"
-        val subscriptionId = messages[0].subscriptionId
-            .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
-            ?: intent.getIntExtra(
-                SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
-                SubscriptionManager.INVALID_SUBSCRIPTION_ID
-            ).takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        // SmsMessage does not expose a subscriptionId property in the project's compile SDK.
+        // Read only the documented subscription-index broadcast extra; if absent, keep it unknown.
+        val subscriptionId = intent.getIntExtra(
+            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+            SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        ).takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
         val fullBodyBuilder = StringBuilder()
         for (sms in messages) {
             fullBodyBuilder.append(sms.displayMessageBody)
@@ -143,7 +143,13 @@ class SmsReceiver : BroadcastReceiver() {
             } else {
                 // Verified Clean SMS:
                 // - Write to central Telephony provider so Android & fallback SMS apps have access
-                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp)
+                SmsRoleHelper.writeCleanSmsToTelephonyProvider(
+                    context = context,
+                    sender = sender,
+                    body = fullBody,
+                    timestamp = timestamp,
+                    subscriptionId = subscriptionId
+                )
                 // - Show notification with 1-Tap OTP Copy if present
                 NotificationHelper.showInspectionNotification(
                     context = context,
