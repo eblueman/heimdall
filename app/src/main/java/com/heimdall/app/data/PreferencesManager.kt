@@ -26,6 +26,13 @@ data class SpamRule(
     val isRegex: Boolean = false
 )
 
+data class SenderRule(val pattern: String, val matchType: String) {
+    companion object {
+        const val MATCH_EXACT = "EXACT"
+        const val MATCH_PREFIX = "PREFIX"
+    }
+}
+
 class PreferencesManager(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("heimdall_prefs", Context.MODE_PRIVATE)
 
@@ -41,6 +48,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_MASTER_ACTIVE = "master_active"
         private const val KEY_KEYWORDS = "filtered_keywords"
         private const val KEY_REGEX_KEYWORDS = "filtered_regex_keywords"
+        private const val KEY_SENDER_RULES = "filtered_sender_rules"
         private const val KEY_BLOCKED_COUNT = "blocked_count"
         private const val KEY_INSPECTED_LOGS = "inspected_logs"
         private const val KEY_LAST_SPAM_CLEANUP = "last_spam_cleanup"
@@ -84,6 +92,35 @@ class PreferencesManager(context: Context) {
         val normal = getKeywords().map { SpamRule(pattern = it, isRegex = false) }
         val regex = getRegexKeywords().map { SpamRule(pattern = it, isRegex = true) }
         return (normal + regex).sortedBy { it.pattern.lowercase() }
+    }
+
+    fun getSenderRules(): List<SenderRule> {
+        return prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty().mapNotNull { item ->
+            val split = item.split("|", limit = 2)
+            if (split.size != 2 || split[1].isBlank()) null
+            else if (split[0] != SenderRule.MATCH_EXACT && split[0] != SenderRule.MATCH_PREFIX) null
+            else SenderRule(split[1], split[0])
+        }
+    }
+
+    fun addSenderRule(pattern: String, matchType: String): Boolean {
+        if (matchType != SenderRule.MATCH_EXACT && matchType != SenderRule.MATCH_PREFIX) return false
+        val normalized = com.heimdall.app.util.SenderRuleHelper.normalizeAddress(pattern)
+        if (normalized.isEmpty()) return false
+        val rules = HashSet(prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty())
+        if (!rules.add(matchType + "|" + normalized)) return false
+        prefs.edit().putStringSet(KEY_SENDER_RULES, rules).apply()
+        triggerReevaluation(150L)
+        return true
+    }
+
+    fun removeSenderRule(rule: SenderRule): Boolean {
+        val rules = HashSet(prefs.getStringSet(KEY_SENDER_RULES, null).orEmpty())
+        val encoded = rule.matchType + "|" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(rule.pattern)
+        if (!rules.remove(encoded)) return false
+        prefs.edit().putStringSet(KEY_SENDER_RULES, rules).apply()
+        triggerReevaluation(150L)
+        return true
     }
 
     private val reevaluateScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -140,11 +177,9 @@ class PreferencesManager(context: Context) {
             for (i in list.indices) {
                 val msg = list[i]
                 val strippedBody = SpamRuleHelper.stripInvisibleChars(msg.body)
-                val matched = if (isFilterOn) {
-                    SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern
-                } else {
-                    null
-                }
+                val bodyMatch = if (isFilterOn) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
+                val senderMatch = if (isFilterOn) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, getSenderRules())?.let { "Sender: " + it.pattern } else null
+                val matched = senderMatch ?: bodyMatch
                 val isSpam = matched != null
                 val newCategory = CategoryHelper.detectCategory(msg.sender, msg.body, isSpam).name
 
