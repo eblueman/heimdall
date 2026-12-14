@@ -7,6 +7,7 @@ import android.provider.Telephony
 import android.util.Log
 import com.heimdall.app.data.InspectedMessage
 import com.heimdall.app.data.PreferencesManager
+import com.heimdall.app.util.ContactsProtectionHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.NotificationHelper
 import com.heimdall.app.util.SmsRoleHelper
@@ -87,9 +88,15 @@ class SmsReceiver : BroadcastReceiver() {
 
         val compiledRules = SpamRuleHelper.compileRules(prefsManager.getSpamRules())
 
-        // 1. Keyword/Regex evaluation
-        val matchedRule = SpamRuleHelper.findFirstMatch(strippedBody, normalizedBody, compiledRules)
-        val matchedSenderRule = com.heimdall.app.util.SenderRuleHelper.matches(sender, prefsManager.getSenderRules())
+        // Contacts are always trusted. If contacts permission/data cannot be verified,
+        // fail open and do not filter any SMS until verification becomes available.
+        val bypassFiltering = ContactsProtectionHelper.isContactOrCannotVerify(context, sender)
+
+        // 1. Keyword/Regex and sender evaluation (only for non-contact senders)
+        val matchedRule = if (bypassFiltering) null
+            else SpamRuleHelper.findFirstMatch(strippedBody, normalizedBody, compiledRules)
+        val matchedSenderRule = if (bypassFiltering) null
+            else com.heimdall.app.util.SenderRuleHelper.matches(sender, prefsManager.getSenderRules())
         val matchedKeyword = matchedSenderRule?.let { "Sender: " + it.pattern } ?: matchedRule?.pattern
         val isSpam = matchedKeyword != null
 
