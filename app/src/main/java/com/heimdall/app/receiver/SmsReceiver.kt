@@ -89,7 +89,8 @@ class SmsReceiver : BroadcastReceiver() {
 
         // 1. Keyword/Regex evaluation
         val matchedRule = SpamRuleHelper.findFirstMatch(strippedBody, normalizedBody, compiledRules)
-        val matchedKeyword = matchedRule?.pattern
+        val matchedSenderRule = com.heimdall.app.util.SenderRuleHelper.matches(sender, prefsManager.getSenderRules())
+        val matchedKeyword = matchedSenderRule?.let { "Sender: " + it.pattern } ?: matchedRule?.pattern
         val isSpam = matchedKeyword != null
 
         if (isSpam) {
