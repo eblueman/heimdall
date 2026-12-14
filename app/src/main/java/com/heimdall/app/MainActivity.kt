@@ -289,7 +289,13 @@ fun HeimdallApp(
         if ((isDefaultSms || hasReadPermission) && !prefsManager.hasImportedFullSms()) {
             withContext(Dispatchers.IO) {
                 val rules = prefsManager.getSpamRules()
-                val oldMessages = SmsRoleHelper.readExistingInboxMessages(context, rules = rules, limit = PreferencesManager.MAX_STORED_MESSAGES)
+                val oldMessages = SmsRoleHelper.readExistingInboxMessages(
+                    context,
+                    rules = rules,
+                    senderRules = prefsManager.getSenderRules(),
+                    filterActive = prefsManager.isMasterActive(),
+                    limit = PreferencesManager.MAX_STORED_MESSAGES
+                )
                 if (oldMessages.isNotEmpty()) {
                     prefsManager.importInitialMessages(oldMessages)
                 }
@@ -480,6 +486,28 @@ fun HeimdallApp(
                 )
             }
             AppScreen.SETTINGS -> {
+                val refreshExistingMessages: () -> Unit = {
+                    val canReadInbox = isDefaultSms ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+                    if (!canReadInbox) {
+                        Toast.makeText(context, "Grant SMS access or set Heimdall as the default SMS app to recheck existing messages.", Toast.LENGTH_LONG).show()
+                    } else {
+                        coroutineScope.launch {
+                            val scanned = withContext(Dispatchers.IO) {
+                                SmsRoleHelper.readExistingInboxMessages(
+                                    context,
+                                    rules = prefsManager.getSpamRules(),
+                                    senderRules = prefsManager.getSenderRules(),
+                                    filterActive = prefsManager.isMasterActive(),
+                                    limit = PreferencesManager.MAX_STORED_MESSAGES
+                                )
+                            }
+                            prefsManager.syncExistingInboxMessages(scanned)
+                            inspectedLogs = prefsManager.getInspectedMessages()
+                            Toast.makeText(context, "Rechecked ${scanned.size} existing SMS messages", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 SettingsScreen(
                     prefsManager = prefsManager,
                     isMasterActive = isMasterActive,
@@ -491,6 +519,7 @@ fun HeimdallApp(
                         prefsManager.setMasterActive(enabled)
                         prefsManager.triggerReevaluation(0L)
                         inspectedLogs = prefsManager.getInspectedMessages()
+                        refreshExistingMessages()
                     },
                     onShowSpamInFeedToggle = { enabled ->
                         isShowSpamInFeed = enabled
@@ -499,7 +528,9 @@ fun HeimdallApp(
                     onKeywordsUpdated = {
                         spamRulesList = prefsManager.getSpamRules()
                         inspectedLogs = prefsManager.getInspectedMessages()
+                        refreshExistingMessages()
                     },
+                    onFiltersUpdated = { refreshExistingMessages() },
                     onDeleteAllSpam = {
                         val count = prefsManager.deleteAllSpam()
                         inspectedLogs = prefsManager.getInspectedMessages()
@@ -1692,6 +1723,7 @@ fun SettingsScreen(
     onMasterToggle: (Boolean) -> Unit,
     onShowSpamInFeedToggle: (Boolean) -> Unit,
     onKeywordsUpdated: () -> Unit,
+    onFiltersUpdated: () -> Unit,
     onDeleteAllSpam: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -2092,6 +2124,7 @@ fun SettingsScreen(
                                         senderRulesList = prefsManager.getSenderRules()
                                         newSenderText = ""
                                         keyboardController?.hide()
+                                        onFiltersUpdated()
                                     }
                                     Toast.makeText(context, if (added) "Sender rule added" else "Invalid or duplicate number", Toast.LENGTH_SHORT).show()
                                 },
@@ -2130,6 +2163,7 @@ fun SettingsScreen(
                                         IconButton(onClick = {
                                             prefsManager.removeSenderRule(rule)
                                             senderRulesList = prefsManager.getSenderRules()
+                                            onFiltersUpdated()
                                         }) {
                                             Icon(Icons.Default.Close, contentDescription = "Remove sender rule", tint = TextMuted)
                                         }
