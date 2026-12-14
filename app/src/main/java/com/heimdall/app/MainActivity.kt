@@ -64,6 +64,7 @@ import androidx.core.content.ContextCompat
 import com.heimdall.app.data.InspectedMessage
 import com.heimdall.app.data.PreferencesManager
 import com.heimdall.app.data.SpamRule
+import com.heimdall.app.data.SenderRule
 import com.heimdall.app.ui.theme.*
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.ClickableLinkifiedText
@@ -1698,6 +1699,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var newKeywordText by remember { mutableStateOf("") }
+    var newSenderText by remember { mutableStateOf("") }
+    var senderMatchType by remember { mutableStateOf(SenderRule.MATCH_EXACT) }
+    var senderRulesList by remember { mutableStateOf(prefsManager.getSenderRules()) }
     var pendingRegexCandidate by remember { mutableStateOf<String?>(null) }
     val spamCount = remember(messages) { messages.count { it.isSpam } }
 
@@ -2030,6 +2034,106 @@ fun SettingsScreen(
                                             Toast.makeText(context, "Removed '${rule.pattern}'", Toast.LENGTH_SHORT).show()
                                         }
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sender number filtering
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, DarkBorder, RectangleShape),
+                    shape = RectangleShape,
+                    color = DarkSurface
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "// SENDER FILTERS",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Block messages by sender number, independently of keyword rules.",
+                            fontSize = 12.sp,
+                            color = TextMuted
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BasicTextField(
+                                value = newSenderText,
+                                onValueChange = { newSenderText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                modifier = Modifier.weight(1f).height(46.dp).background(DarkBackground)
+                                    .border(1.dp, DarkBorder, RectangleShape).padding(horizontal = 10.dp),
+                                decorationBox = { inner ->
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                                        if (newSenderText.isEmpty()) Text("e.g. +1 555 123 4567", color = TextMuted, fontSize = 12.sp)
+                                        inner()
+                                    }
+                                }
+                            )
+                            Button(
+                                onClick = {
+                                    val added = prefsManager.addSenderRule(newSenderText, senderMatchType)
+                                    if (added) {
+                                        senderRulesList = prefsManager.getSenderRules()
+                                        newSenderText = ""
+                                        keyboardController?.hide()
+                                    }
+                                    Toast.makeText(context, if (added) "Sender rule added" else "Invalid or duplicate number", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = YellowAccent, contentColor = DarkBackground),
+                                shape = RectangleShape
+                            ) { Text("ADD", fontWeight = FontWeight.Black) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(SenderRule.MATCH_EXACT to "EXACT", SenderRule.MATCH_PREFIX to "PREFIX").forEach { option ->
+                                FilterChip(
+                                    selected = senderMatchType == option.first,
+                                    onClick = { senderMatchType = option.first },
+                                    label = { Text(option.second, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = YellowAccent,
+                                        selectedLabelColor = DarkBackground
+                                    )
+                                )
+                            }
+                        }
+                        if (senderRulesList.isEmpty()) {
+                            Text("No sender rules yet.", color = TextMuted, fontSize = 12.sp)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                senderRulesList.forEach { rule ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().background(DarkBackground).padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = (if (rule.matchType == SenderRule.MATCH_PREFIX) "PREFIX  " else "EXACT  ") + rule.pattern,
+                                            color = TextPrimary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = {
+                                            prefsManager.removeSenderRule(rule)
+                                            senderRulesList = prefsManager.getSenderRules()
+                                        }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Remove sender rule", tint = TextMuted)
+                                        }
+                                    }
                                 }
                             }
                         }
