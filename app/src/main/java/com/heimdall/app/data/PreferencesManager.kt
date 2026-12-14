@@ -247,6 +247,31 @@ class PreferencesManager(context: Context) {
         }
     }
 
+    /**
+     * Reconcile a fresh scan of the Android inbox with Heimdall's inspection feed.
+     * Provider-backed messages get their classification refreshed while local-only
+     * intercepted messages remain in the feed. Existing read state is preserved.
+     */
+    fun syncExistingInboxMessages(scanned: List<InspectedMessage>) {
+        if (scanned.isEmpty()) return
+        synchronized(cacheLock) {
+            val current = getInspectedMessagesInternal()
+            val scannedByKey = scanned.associateBy { it.timestamp to it.sender }
+            val currentKeys = current.map { it.timestamp to it.sender }.toSet()
+            val updated = current.map { existing ->
+                val fresh = scannedByKey[existing.timestamp to existing.sender]
+                if (fresh == null) existing else fresh.copy(isRead = existing.isRead)
+            }
+            val additions = scanned.filter { (it.timestamp to it.sender) !in currentKeys }
+                .map { it.copy(isRead = true) }
+            val merged = (updated + additions).sortedByDescending { it.timestamp }
+            val trimmed = merged.take(MAX_STORED_MESSAGES).toMutableList()
+            memoryMessagesCache = trimmed
+            saveMessagesAsync(trimmed)
+            notifyMessagesChanged()
+        }
+    }
+
     // High-performance in-memory add with async background persistence
     fun addInspectedMessage(message: InspectedMessage) {
         synchronized(cacheLock) {
