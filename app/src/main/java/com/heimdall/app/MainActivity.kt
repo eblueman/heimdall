@@ -66,6 +66,7 @@ import com.heimdall.app.data.PreferencesManager
 import com.heimdall.app.data.SpamRule
 import com.heimdall.app.data.SenderRule
 import com.heimdall.app.ui.theme.*
+import com.heimdall.app.util.ContactsProtectionHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.ClickableLinkifiedText
 import com.heimdall.app.util.MessageCategory
@@ -203,6 +204,21 @@ fun HeimdallApp(
     var spamRulesList by remember { mutableStateOf(prefsManager.getSpamRules()) }
     var isMasterActive by remember { mutableStateOf(prefsManager.isMasterActive()) }
     var isShowSpamInFeed by remember { mutableStateOf(prefsManager.isShowSpamInFeed()) }
+    var contactsPermissionGranted by remember { mutableStateOf(ContactsProtectionHelper.hasPermission(context)) }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        contactsPermissionGranted = granted
+        ContactsProtectionHelper.invalidateCache()
+        if (granted) {
+            prefsManager.triggerReevaluation(0L)
+            inspectedLogs = prefsManager.getInspectedMessages()
+            Toast.makeText(context, "Contact protection enabled", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Filtering stays disabled until contacts access is granted.", Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Single-permission launcher for notifications (Android 13+)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -531,6 +547,10 @@ fun HeimdallApp(
                         refreshExistingMessages()
                     },
                     onFiltersUpdated = { refreshExistingMessages() },
+                    contactsPermissionGranted = contactsPermissionGranted,
+                    onRequestContactsPermission = {
+                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    },
                     onDeleteAllSpam = {
                         val count = prefsManager.deleteAllSpam()
                         inspectedLogs = prefsManager.getInspectedMessages()
@@ -1724,6 +1744,8 @@ fun SettingsScreen(
     onShowSpamInFeedToggle: (Boolean) -> Unit,
     onKeywordsUpdated: () -> Unit,
     onFiltersUpdated: () -> Unit,
+    contactsPermissionGranted: Boolean,
+    onRequestContactsPermission: () -> Unit,
     onDeleteAllSpam: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -1899,6 +1921,50 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(vertical = 16.dp)
         ) {
+            // Contact protection is required before any filtering can run.
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().border(1.dp, DarkBorder, RectangleShape),
+                    shape = RectangleShape,
+                    color = DarkSurface
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "// CONTACT PROTECTION",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.sp,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = if (contactsPermissionGranted)
+                                "Contacts are protected. SMS from saved contacts are always exempt from filtering."
+                            else
+                                "Grant contacts access to identify trusted senders. Until then, Heimdall fails open and does not filter SMS.",
+                            fontSize = 12.sp,
+                            color = TextMuted,
+                            lineHeight = 17.sp
+                        )
+                        if (!contactsPermissionGranted) {
+                            Button(
+                                onClick = onRequestContactsPermission,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = YellowAccent,
+                                    contentColor = DarkBackground
+                                ),
+                                shape = RectangleShape
+                            ) {
+                                Text("ENABLE CONTACT PROTECTION", fontWeight = FontWeight.Black, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Master Active Switch
             item {
                 Surface(
