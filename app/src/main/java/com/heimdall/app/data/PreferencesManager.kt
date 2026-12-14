@@ -172,13 +172,14 @@ class PreferencesManager(context: Context) {
             val list = getInspectedMessagesInternal().toMutableList()
             var changed = false
             val compiledRules = SpamRuleHelper.compileRules(activeRules)
+            val senderRules = getSenderRules()
             val isFilterOn = isMasterActive()
 
             for (i in list.indices) {
                 val msg = list[i]
                 val strippedBody = SpamRuleHelper.stripInvisibleChars(msg.body)
                 val bodyMatch = if (isFilterOn) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
-                val senderMatch = if (isFilterOn) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, getSenderRules())?.let { "Sender: " + it.pattern } else null
+                val senderMatch = if (isFilterOn) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, senderRules)?.let { "Sender: " + it.pattern } else null
                 val matched = senderMatch ?: bodyMatch
                 val isSpam = matched != null
                 val newCategory = CategoryHelper.detectCategory(msg.sender, msg.body, isSpam).name
