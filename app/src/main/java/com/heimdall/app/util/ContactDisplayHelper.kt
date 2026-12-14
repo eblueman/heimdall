@@ -49,6 +49,7 @@ object ContactDisplayHelper {
             Log.w(TAG, "Unable to resolve sender contact", e)
             ContactDisplay("number:$normalized", null, null)
         }
+        if (cache.size >= 256) cache.clear()
         cache[normalized] = result
         return result
     }
