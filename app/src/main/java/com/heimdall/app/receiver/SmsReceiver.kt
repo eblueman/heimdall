@@ -44,6 +44,10 @@ class SmsReceiver : BroadcastReceiver() {
         val sender = messages[0].displayOriginatingAddress ?: "Unknown"
         val subscriptionId = messages[0].subscriptionId
             .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+            ?: intent.getIntExtra(
+                SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            ).takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
         val fullBodyBuilder = StringBuilder()
         for (sms in messages) {
             fullBodyBuilder.append(sms.displayMessageBody)
