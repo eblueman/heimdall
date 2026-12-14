@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import android.telephony.SubscriptionManager
 import android.util.Log
 import com.heimdall.app.data.InspectedMessage
 import com.heimdall.app.data.PreferencesManager
@@ -41,6 +42,8 @@ class SmsReceiver : BroadcastReceiver() {
         if (messages.isNullOrEmpty()) return
 
         val sender = messages[0].displayOriginatingAddress ?: "Unknown"
+        val subscriptionId = messages[0].subscriptionId
+            .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
         val fullBodyBuilder = StringBuilder()
         for (sms in messages) {
             fullBodyBuilder.append(sms.displayMessageBody)
@@ -57,7 +60,7 @@ class SmsReceiver : BroadcastReceiver() {
             Log.d(TAG, "Heimdall is Master Inactive.")
             if (isDefault) {
                 // If default SMS app, persist to central telephony provider, log to Heimdall inbox, and notify
-                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp)
+                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp, subscriptionId)
                 val category = CategoryHelper.detectCategory(
                     sender = sender,
                     body = fullBody,
@@ -70,7 +73,8 @@ class SmsReceiver : BroadcastReceiver() {
                     isSpam = false,
                     matchedKeyword = null,
                     isRead = false,
-                    category = category.name
+                    category = category.name,
+                    subscriptionId = subscriptionId
                 )
                 prefsManager.addInspectedMessage(cleanMessage)
 
@@ -119,7 +123,8 @@ class SmsReceiver : BroadcastReceiver() {
             isSpam = isSpam,
             matchedKeyword = matchedKeyword,
             isRead = false,
-            category = category.name
+            category = category.name,
+            subscriptionId = subscriptionId
         )
         prefsManager.addInspectedMessage(inspected)
 
