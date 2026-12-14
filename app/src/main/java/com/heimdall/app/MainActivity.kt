@@ -133,7 +133,7 @@ fun groupContiguousMessages(items: List<UiMessageItem>): List<UiMessageGroup> {
     if (items.isEmpty()) return emptyList()
     return items.groupBy { item ->
         item.contact?.conversationKey ?: ("number:" +
-            android.telephony.PhoneNumberUtils.normalizeNumber(item.raw.sender)
+            com.heimdall.app.util.SenderRuleHelper.normalizeAddress(item.raw.sender)
                 .ifBlank { item.raw.sender.trim().lowercase() })
     }.values.map { conversation ->
         val ordered = conversation.sortedByDescending { it.raw.timestamp }
