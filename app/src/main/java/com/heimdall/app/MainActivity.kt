@@ -199,6 +199,7 @@ fun HeimdallApp(
     var isMasterActive by remember { mutableStateOf(prefsManager.isMasterActive()) }
     var isShowSpamInFeed by remember { mutableStateOf(prefsManager.isShowSpamInFeed()) }
     var contactsPermissionGranted by remember { mutableStateOf(ContactsProtectionHelper.hasPermission(context)) }
+    var contactPresentations by remember { mutableStateOf<Map<String, ContactDisplay>>(emptyMap()) }
 
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -238,7 +239,6 @@ fun HeimdallApp(
     }
 
     // Resolve contact identity and thumbnails off the main thread; lookups remain on-device.
-    var contactPresentations by remember { mutableStateOf<Map<String, ContactDisplay>>(emptyMap()) }
     LaunchedEffect(inspectedLogs, contactsPermissionGranted) {
         val senders = inspectedLogs.map { it.sender }.distinct()
         contactPresentations = withContext(Dispatchers.IO) {
