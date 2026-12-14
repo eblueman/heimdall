@@ -1292,7 +1292,7 @@ fun InboxMessageGroupRow(
                         if (contactPhoto != null) {
                             Image(
                                 bitmap = contactPhoto.asImageBitmap(),
-                                contentDescription = group.head.contact.displayName ?: message.sender,
+                                contentDescription = group.head.contact?.displayName ?: message.sender,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
