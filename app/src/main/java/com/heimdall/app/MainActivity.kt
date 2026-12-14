@@ -27,6 +27,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -67,6 +69,8 @@ import com.heimdall.app.data.SpamRule
 import com.heimdall.app.data.SenderRule
 import com.heimdall.app.ui.theme.*
 import com.heimdall.app.util.ContactsProtectionHelper
+import com.heimdall.app.util.ContactDisplay
+import com.heimdall.app.util.ContactDisplayHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.ClickableLinkifiedText
 import com.heimdall.app.util.MessageCategory
@@ -110,7 +114,8 @@ fun formatMessageTimestamp(timestamp: Long): String {
 data class UiMessageItem(
     val raw: InspectedMessage,
     val category: MessageCategory,
-    val formattedTime: String
+    val formattedTime: String,
+    val contact: ContactDisplay? = null
 )
 
 @Immutable
@@ -126,25 +131,14 @@ data class UiMessageGroup(
 
 fun groupContiguousMessages(items: List<UiMessageItem>): List<UiMessageGroup> {
     if (items.isEmpty()) return emptyList()
-    val result = ArrayList<UiMessageGroup>()
-    var currentHead: UiMessageItem? = null
-    var currentSubs = ArrayList<UiMessageItem>()
-
-    for (item in items) {
-        if (currentHead == null) {
-            currentHead = item
-        } else if (currentHead.raw.sender.trim().equals(item.raw.sender.trim(), ignoreCase = true)) {
-            currentSubs.add(item)
-        } else {
-            result.add(UiMessageGroup(currentHead, currentSubs))
-            currentHead = item
-            currentSubs = ArrayList()
-        }
-    }
-    if (currentHead != null) {
-        result.add(UiMessageGroup(currentHead, currentSubs))
-    }
-    return result
+    return items.groupBy { item ->
+        item.contact?.conversationKey ?: ("number:" +
+            android.telephony.PhoneNumberUtils.normalizeNumber(item.raw.sender)
+                .ifBlank { item.raw.sender.trim().lowercase() })
+    }.values.map { conversation ->
+        val ordered = conversation.sortedByDescending { it.raw.timestamp }
+        UiMessageGroup(ordered.first(), ordered.drop(1))
+    }.sortedByDescending { it.head.raw.timestamp }
 }
 
 class MainActivity : ComponentActivity() {
@@ -211,6 +205,8 @@ fun HeimdallApp(
     ) { granted ->
         contactsPermissionGranted = granted
         ContactsProtectionHelper.invalidateCache()
+        ContactDisplayHelper.invalidateCache()
+        contactPresentations = emptyMap()
         if (granted) {
             prefsManager.triggerReevaluation(0L)
             inspectedLogs = prefsManager.getInspectedMessages()
@@ -241,13 +237,22 @@ fun HeimdallApp(
         isDefaultSms = SmsRoleHelper.isDefaultSmsApp(context)
     }
 
-    // Instant O(1) Mapping directly from pre-computed fields
-    val uiMessages = remember(inspectedLogs) {
+    // Resolve contact identity and thumbnails off the main thread; lookups remain on-device.
+    var contactPresentations by remember { mutableStateOf<Map<String, ContactDisplay>>(emptyMap()) }
+    LaunchedEffect(inspectedLogs, contactsPermissionGranted) {
+        val senders = inspectedLogs.map { it.sender }.distinct()
+        contactPresentations = withContext(Dispatchers.IO) {
+            senders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
+        }
+    }
+
+    val uiMessages = remember(inspectedLogs, contactPresentations) {
         inspectedLogs.map { msg ->
             UiMessageItem(
                 raw = msg,
                 category = MessageCategory.fromString(msg.category),
-                formattedTime = formatMessageTimestamp(msg.timestamp)
+                formattedTime = formatMessageTimestamp(msg.timestamp),
+                contact = contactPresentations[msg.sender]
             )
         }
     }
@@ -1283,10 +1288,16 @@ fun InboxMessageGroupRow(
                             modifier = Modifier.size(20.dp)
                         )
                     } else {
-                        Text(
-                            text = category.emoji,
-                            fontSize = 16.sp
-                        )
+                        val contactPhoto = group.head.contact?.photo
+                        if (contactPhoto != null) {
+                            Image(
+                                bitmap = contactPhoto.asImageBitmap(),
+                                contentDescription = group.head.contact.displayName ?: message.sender,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(text = category.emoji, fontSize = 16.sp)
+                        }
                     }
                 }
             }
@@ -1306,7 +1317,7 @@ fun InboxMessageGroupRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = message.sender,
+                            text = group.head.contact?.displayName ?: message.sender,
                             fontSize = 15.sp,
                             fontWeight = if (group.hasUnread) FontWeight.Black else FontWeight.Bold,
                             color = if (group.hasUnread) TextPrimary else TextSecondary
