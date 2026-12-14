@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableLongStateOf
+import com.heimdall.app.util.ContactsProtectionHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.SpamRuleHelper
 import kotlinx.coroutines.*
@@ -34,7 +35,8 @@ data class SenderRule(val pattern: String, val matchType: String) {
 }
 
 class PreferencesManager(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences("heimdall_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences("heimdall_prefs", Context.MODE_PRIVATE)
 
     companion object {
         val messagesVersion = mutableLongStateOf(0L)
@@ -177,9 +179,10 @@ class PreferencesManager(context: Context) {
 
             for (i in list.indices) {
                 val msg = list[i]
+                val trustedOrUnverified = ContactsProtectionHelper.isContactOrCannotVerify(appContext, msg.sender)
                 val strippedBody = SpamRuleHelper.stripInvisibleChars(msg.body)
-                val bodyMatch = if (isFilterOn) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
-                val senderMatch = if (isFilterOn) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, senderRules)?.let { "Sender: " + it.pattern } else null
+                val bodyMatch = if (isFilterOn && !trustedOrUnverified) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
+                val senderMatch = if (isFilterOn && !trustedOrUnverified) com.heimdall.app.util.SenderRuleHelper.matches(msg.sender, senderRules)?.let { "Sender: " + it.pattern } else null
                 val matched = senderMatch ?: bodyMatch
                 val isSpam = matched != null
                 val newCategory = CategoryHelper.detectCategory(msg.sender, msg.body, isSpam).name
