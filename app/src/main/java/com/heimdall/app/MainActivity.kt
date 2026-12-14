@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.telephony.SubscriptionManager
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.widget.Toast
@@ -106,6 +107,24 @@ fun formatMessageTimestamp(timestamp: Long): String {
         synchronized(TIME_FORMAT) { TIME_FORMAT.format(Date(timestamp)) }
     } else {
         synchronized(DATE_FORMAT) { DATE_FORMAT.format(Date(timestamp)) }
+    }
+}
+
+/** Resolve a subscription ID to the physical SIM slot without guessing the preferred SMS SIM. */
+fun receivingSimLabel(context: Context, subscriptionId: Int?): String? {
+    if (subscriptionId == null || subscriptionId < 0) return null
+    return try {
+        val slotIndex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            SubscriptionManager.getSlotIndex(subscriptionId)
+        } else {
+            SubscriptionManager.from(context).getActiveSubscriptionInfo(subscriptionId)?.simSlotIndex
+                ?: SubscriptionManager.INVALID_SIM_SLOT_INDEX
+        }
+        if (slotIndex >= 0) "SIM ${slotIndex + 1}" else "SIM ID ${subscriptionId}"
+    } catch (_: SecurityException) {
+        "SIM ID ${subscriptionId}"
+    } catch (_: Exception) {
+        "SIM ID ${subscriptionId}"
     }
 }
 
@@ -1322,6 +1341,18 @@ fun InboxMessageGroupRow(
                             fontWeight = if (group.hasUnread) FontWeight.Black else FontWeight.Bold,
                             color = if (group.hasUnread) TextPrimary else TextSecondary
                         )
+                        receivingSimLabel(LocalContext.current, message.subscriptionId)?.let { simLabel ->
+                            Text(
+                                text = simLabel,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF67E8F9),
+                                modifier = Modifier
+                                    .background(Color(0xFF164E63).copy(alpha = 0.35f))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
                         if (message.isSpam && !message.matchedKeyword.isNullOrEmpty()) {
                             Surface(
                                 shape = RectangleShape,
@@ -1467,6 +1498,15 @@ fun InboxMessageGroupRow(
                                         fontFamily = FontFamily.Monospace,
                                         color = if (isSubSelected) Color(0xFFEF4444) else if (!subItem.raw.isRead) YellowAccent else TextMuted
                                     )
+                                    receivingSimLabel(LocalContext.current, subItem.raw.subscriptionId)?.let { simLabel ->
+                                        Text(
+                                            text = simLabel,
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF67E8F9)
+                                        )
+                                    }
                                     if (!subItem.raw.isRead) {
                                         Box(
                                             modifier = Modifier
@@ -1578,6 +1618,15 @@ fun MessageDetailModal(
                                 fontFamily = FontFamily.Monospace,
                                 color = if (message.isSpam || category == MessageCategory.OTP) YellowAccent else TextSecondary
                             )
+                            receivingSimLabel(context, message.subscriptionId)?.let { simLabel ->
+                                Text(
+                                    text = simLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF67E8F9)
+                                )
+                            }
                             Text(
                                 text = "•",
                                 fontSize = 11.sp,
