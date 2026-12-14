@@ -6,8 +6,9 @@ object SenderRuleHelper {
     /** Keep digits and an optional leading plus; ignore visual separators only. */
     fun normalizeAddress(value: String): String {
         val trimmed = value.trim()
+        val plusCount = trimmed.count { it == '+' }
         val allowed = trimmed.all { it.isDigit() || it in charArrayOf('+', ' ', '-', '(', ')', '.') }
-        if (!allowed) return ""
+        if (!allowed || plusCount > 1 || (plusCount == 1 && !trimmed.startsWith("+"))) return ""
         val digits = trimmed.filter { it.isDigit() }.map { char ->
             when (char) {
                 in '۰'..'۹' -> ('0'.code + (char.code - '۰'.code)).toChar()
