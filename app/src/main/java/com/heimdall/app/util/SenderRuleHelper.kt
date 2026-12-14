@@ -6,7 +6,15 @@ object SenderRuleHelper {
     /** Keep digits and an optional leading plus; ignore visual separators only. */
     fun normalizeAddress(value: String): String {
         val trimmed = value.trim()
-        val digits = trimmed.filter { it.isDigit() }
+        val allowed = trimmed.all { it.isDigit() || it in charArrayOf('+', ' ', '-', '(', ')', '.') }
+        if (!allowed) return ""
+        val digits = trimmed.filter { it.isDigit() }.map { char ->
+            when (char) {
+                in '۰'..'۹' -> ('0'.code + (char.code - '۰'.code)).toChar()
+                in '٠'..'٩' -> ('0'.code + (char.code - '٠'.code)).toChar()
+                else -> char
+            }
+        }.joinToString("")
         if (digits.isEmpty()) return ""
         return (if (trimmed.startsWith("+")) "+" else "") + digits
     }
