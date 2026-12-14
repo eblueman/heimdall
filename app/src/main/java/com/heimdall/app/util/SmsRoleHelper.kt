@@ -143,9 +143,10 @@ object SmsRoleHelper {
                     val timestamp = if (dateIndex != -1) it.getLong(dateIndex) else System.currentTimeMillis()
                     val isRead = if (readIndex != -1) it.getInt(readIndex) == 1 else true
 
+                    val trustedOrUnverified = ContactsProtectionHelper.isContactOrCannotVerify(context, sender)
                     val strippedBody = SpamRuleHelper.stripInvisibleChars(body)
-                    val bodyMatch = if (filterActive) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
-                    val senderMatch = if (filterActive) SenderRuleHelper.matches(sender, senderRules)?.let { "Sender: " + it.pattern } else null
+                    val bodyMatch = if (filterActive && !trustedOrUnverified) SpamRuleHelper.findFirstMatch(strippedBody, strippedBody.lowercase(), compiledRules)?.pattern else null
+                    val senderMatch = if (filterActive && !trustedOrUnverified) SenderRuleHelper.matches(sender, senderRules)?.let { "Sender: " + it.pattern } else null
                     val matchedKeyword = senderMatch ?: bodyMatch
                     val isSpam = matchedKeyword != null
 
