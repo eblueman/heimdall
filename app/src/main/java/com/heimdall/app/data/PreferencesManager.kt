@@ -19,7 +19,9 @@ data class InspectedMessage(
     val isSpam: Boolean,
     val matchedKeyword: String?,
     val isRead: Boolean = false,
-    val category: String = "CHAT"
+    val category: String = "CHAT",
+    val subscriptionId: Int? = null,
+    val isOutgoing: Boolean = false
 )
 
 data class SpamRule(
@@ -230,11 +232,11 @@ class PreferencesManager(context: Context) {
     }
 
     fun hasImportedFullSms(): Boolean {
-        return prefs.getBoolean("has_imported_full_sms_v2", false)
+        return prefs.getBoolean("has_imported_full_sms_v3", false)
     }
 
     fun setImportedFullSms(imported: Boolean) {
-        prefs.edit().putBoolean("has_imported_full_sms_v2", imported).apply()
+        prefs.edit().putBoolean("has_imported_full_sms_v3", imported).apply()
     }
 
     fun importInitialMessages(imported: List<InspectedMessage>) {
@@ -432,7 +434,9 @@ class PreferencesManager(context: Context) {
                             isSpam = isSpam,
                             matchedKeyword = if (keyword.isNullOrEmpty()) null else keyword,
                             isRead = obj.optBoolean("isRead", false),
-                            category = category
+                            category = category,
+                            subscriptionId = obj.optInt("subscriptionId", -1).takeIf { it >= 0 },
+                            isOutgoing = obj.optBoolean("isOutgoing", false)
                         )
                     )
                 }
@@ -460,6 +464,8 @@ class PreferencesManager(context: Context) {
                         put("matchedKeyword", item.matchedKeyword ?: "")
                         put("isRead", item.isRead)
                         put("category", item.category)
+                        put("subscriptionId", item.subscriptionId ?: -1)
+                        put("isOutgoing", item.isOutgoing)
                     }
                     jsonArray.put(obj)
                 }

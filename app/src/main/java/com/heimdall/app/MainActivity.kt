@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.telephony.SubscriptionManager
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.widget.Toast
@@ -27,6 +28,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -67,6 +70,8 @@ import com.heimdall.app.data.SpamRule
 import com.heimdall.app.data.SenderRule
 import com.heimdall.app.ui.theme.*
 import com.heimdall.app.util.ContactsProtectionHelper
+import com.heimdall.app.util.ContactDisplay
+import com.heimdall.app.util.ContactDisplayHelper
 import com.heimdall.app.util.CategoryHelper
 import com.heimdall.app.util.ClickableLinkifiedText
 import com.heimdall.app.util.MessageCategory
@@ -83,7 +88,8 @@ import java.util.*
 
 enum class AppScreen {
     INBOX,
-    SETTINGS
+    SETTINGS,
+    CONVERSATION
 }
 
 // Static, cached formatters to eliminate garbage collection churn on scroll
@@ -105,12 +111,31 @@ fun formatMessageTimestamp(timestamp: Long): String {
     }
 }
 
+/** Resolve a subscription ID to the physical SIM slot without guessing the preferred SMS SIM. */
+fun receivingSimLabel(context: Context, subscriptionId: Int?): String? {
+    if (subscriptionId == null || subscriptionId < 0) return null
+    return try {
+        val slotIndex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            SubscriptionManager.getSlotIndex(subscriptionId)
+        } else {
+            SubscriptionManager.from(context).getActiveSubscriptionInfo(subscriptionId)?.simSlotIndex
+                ?: SubscriptionManager.INVALID_SIM_SLOT_INDEX
+        }
+        if (slotIndex >= 0) "SIM ${slotIndex + 1}" else "SIM ID ${subscriptionId}"
+    } catch (_: SecurityException) {
+        "SIM ID ${subscriptionId}"
+    } catch (_: Exception) {
+        "SIM ID ${subscriptionId}"
+    }
+}
+
 // Stable UI Model with pre-stored category and formatted time
 @Immutable
 data class UiMessageItem(
     val raw: InspectedMessage,
     val category: MessageCategory,
-    val formattedTime: String
+    val formattedTime: String,
+    val contact: ContactDisplay? = null
 )
 
 @Immutable
@@ -126,25 +151,14 @@ data class UiMessageGroup(
 
 fun groupContiguousMessages(items: List<UiMessageItem>): List<UiMessageGroup> {
     if (items.isEmpty()) return emptyList()
-    val result = ArrayList<UiMessageGroup>()
-    var currentHead: UiMessageItem? = null
-    var currentSubs = ArrayList<UiMessageItem>()
-
-    for (item in items) {
-        if (currentHead == null) {
-            currentHead = item
-        } else if (currentHead.raw.sender.trim().equals(item.raw.sender.trim(), ignoreCase = true)) {
-            currentSubs.add(item)
-        } else {
-            result.add(UiMessageGroup(currentHead, currentSubs))
-            currentHead = item
-            currentSubs = ArrayList()
-        }
-    }
-    if (currentHead != null) {
-        result.add(UiMessageGroup(currentHead, currentSubs))
-    }
-    return result
+    return items.groupBy { item ->
+        item.contact?.conversationKey ?: ("number:" +
+            com.heimdall.app.util.SenderRuleHelper.normalizeAddress(item.raw.sender)
+                .ifBlank { item.raw.sender.trim().lowercase() })
+    }.values.map { conversation ->
+        val ordered = conversation.sortedByDescending { it.raw.timestamp }
+        UiMessageGroup(ordered.first(), ordered.drop(1))
+    }.sortedByDescending { it.head.raw.timestamp }
 }
 
 class MainActivity : ComponentActivity() {
@@ -200,17 +214,21 @@ fun HeimdallApp(
     val messagesVersion by remember { PreferencesManager.messagesVersion }
     var isDefaultSms by remember { mutableStateOf(SmsRoleHelper.isDefaultSmsApp(context)) }
     var currentScreen by remember { mutableStateOf(AppScreen.INBOX) }
+    var selectedConversationKey by remember { mutableStateOf<String?>(null) }
     var inspectedLogs by remember { mutableStateOf(prefsManager.getInspectedMessages()) }
     var spamRulesList by remember { mutableStateOf(prefsManager.getSpamRules()) }
     var isMasterActive by remember { mutableStateOf(prefsManager.isMasterActive()) }
     var isShowSpamInFeed by remember { mutableStateOf(prefsManager.isShowSpamInFeed()) }
     var contactsPermissionGranted by remember { mutableStateOf(ContactsProtectionHelper.hasPermission(context)) }
+    var contactPresentations by remember { mutableStateOf<Map<String, ContactDisplay>>(emptyMap()) }
 
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         contactsPermissionGranted = granted
         ContactsProtectionHelper.invalidateCache()
+        ContactDisplayHelper.invalidateCache()
+        contactPresentations = emptyMap()
         if (granted) {
             prefsManager.triggerReevaluation(0L)
             inspectedLogs = prefsManager.getInspectedMessages()
@@ -241,13 +259,33 @@ fun HeimdallApp(
         isDefaultSms = SmsRoleHelper.isDefaultSmsApp(context)
     }
 
-    // Instant O(1) Mapping directly from pre-computed fields
-    val uiMessages = remember(inspectedLogs) {
+    // Resolve contact identity and thumbnails off the main thread; lookups remain on-device.
+    LaunchedEffect(inspectedLogs, contactsPermissionGranted) {
+        val senders = inspectedLogs.map { it.sender }.distinct()
+        contactPresentations = withContext(Dispatchers.IO) {
+            senders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
+        }
+    }
+
+    // Refresh local contact/photo cache once, five seconds after app startup.
+    LaunchedEffect(Unit) {
+        delay(5_000L)
+        ContactDisplayHelper.invalidateCache()
+        val latestSenders = withContext(Dispatchers.IO) {
+            prefsManager.getInspectedMessages().map { it.sender }.distinct()
+        }
+        contactPresentations = withContext(Dispatchers.IO) {
+            latestSenders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
+        }
+    }
+
+    val uiMessages = remember(inspectedLogs, contactPresentations) {
         inspectedLogs.map { msg ->
             UiMessageItem(
                 raw = msg,
                 category = MessageCategory.fromString(msg.category),
-                formattedTime = formatMessageTimestamp(msg.timestamp)
+                formattedTime = formatMessageTimestamp(msg.timestamp),
+                contact = contactPresentations[msg.sender]
             )
         }
     }
@@ -330,8 +368,9 @@ fun HeimdallApp(
         }
     }
 
-    BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
+    BackHandler(enabled = currentScreen != AppScreen.INBOX) {
         currentScreen = AppScreen.INBOX
+        selectedConversationKey = null
     }
 
     // Standardized Message Preview Modal
@@ -470,6 +509,7 @@ fun HeimdallApp(
                         defaultSmsLauncher.launch(SmsRoleHelper.createDefaultSmsIntent(context))
                     },
                     onOpenSettings = { currentScreen = AppScreen.SETTINGS },
+                    onOpenConversation = { key -> selectedConversationKey = key; currentScreen = AppScreen.CONVERSATION },
                     onSelectMessage = { message ->
                         prefsManager.markMessageAsRead(message.timestamp)
                         NotificationHelper.cancelNotification(context, message.timestamp)
@@ -499,6 +539,22 @@ fun HeimdallApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                )
+            }
+            AppScreen.CONVERSATION -> {
+                val conversationMessages = uiMessages.filter { item ->
+                    val key = item.contact?.conversationKey ?: ("number:" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(item.raw.sender).ifBlank { item.raw.sender.trim().lowercase() })
+                    key == selectedConversationKey
+                }.sortedBy { it.raw.timestamp }
+                ConversationThreadScreen(
+                    messages = conversationMessages,
+                    title = conversationMessages.lastOrNull()?.contact?.displayName ?: conversationMessages.lastOrNull()?.raw?.sender ?: "Conversation",
+                    onBack = { currentScreen = AppScreen.INBOX; selectedConversationKey = null },
+                    onMessageRead = { timestamp ->
+                        prefsManager.markMessageAsRead(timestamp)
+                        inspectedLogs = prefsManager.getInspectedMessages()
+                    },
+                    modifier = Modifier.fillMaxSize().padding(innerPadding)
                 )
             }
             AppScreen.SETTINGS -> {
@@ -573,6 +629,7 @@ fun InboxScreen(
     isDefaultSms: Boolean,
     onRequestDefaultSms: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenConversation: (String) -> Unit,
     onSelectMessage: (InspectedMessage) -> Unit,
     onDeleteMessages: (Set<Long>) -> Unit,
     onMarkAllAsRead: () -> Unit,
@@ -1058,42 +1115,11 @@ fun InboxScreen(
                     val isAnySelected = group.allTimestamps.any { it in selectedTimestamps }
                     val isAllSelected = group.allTimestamps.all { it in selectedTimestamps }
 
-                    InboxMessageGroupRow(
+                    ConversationListRow(
                         group = group,
-                        isExpanded = isExpanded,
-                        isAnySelected = isAnySelected,
-                        isAllSelected = isAllSelected,
-                        selectedTimestamps = selectedTimestamps,
-                        isSelectionMode = isSelectionMode,
-                        onSelectMessage = onSelectMessage,
-                        onToggleExpand = {
-                            expandedGroupTimestamps = if (isExpanded) {
-                                expandedGroupTimestamps - group.head.raw.timestamp
-                            } else {
-                                expandedGroupTimestamps + group.head.raw.timestamp
-                            }
-                        },
-                        onToggleSelectGroup = {
-                            selectedTimestamps = if (isAnySelected) {
-                                selectedTimestamps - group.allTimestamps.toSet()
-                            } else {
-                                selectedTimestamps + group.allTimestamps.toSet()
-                            }
-                        },
-                        onToggleSelectTimestamp = { timestamp ->
-                            selectedTimestamps = if (timestamp in selectedTimestamps) {
-                                selectedTimestamps - timestamp
-                            } else {
-                                selectedTimestamps + timestamp
-                            }
-                        },
-                        onLongClickGroup = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            selectedTimestamps = if (isAnySelected) {
-                                selectedTimestamps - group.allTimestamps.toSet()
-                            } else {
-                                selectedTimestamps + group.allTimestamps.toSet()
-                            }
+                        onClick = {
+                            val key = group.head.contact?.conversationKey ?: ("number:" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(group.head.raw.sender).ifBlank { group.head.raw.sender.trim().lowercase() })
+                            onOpenConversation(key)
                         }
                     )
                     HorizontalDivider(color = ROW_DIVIDER_COLOR, thickness = 1.dp)
@@ -1283,10 +1309,16 @@ fun InboxMessageGroupRow(
                             modifier = Modifier.size(20.dp)
                         )
                     } else {
-                        Text(
-                            text = category.emoji,
-                            fontSize = 16.sp
-                        )
+                        val contactPhoto = group.head.contact?.photo
+                        if (contactPhoto != null) {
+                            Image(
+                                bitmap = contactPhoto.asImageBitmap(),
+                                contentDescription = group.head.contact?.displayName ?: message.sender,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(text = category.emoji, fontSize = 16.sp)
+                        }
                     }
                 }
             }
@@ -1306,11 +1338,23 @@ fun InboxMessageGroupRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = message.sender,
+                            text = group.head.contact?.displayName ?: message.sender,
                             fontSize = 15.sp,
                             fontWeight = if (group.hasUnread) FontWeight.Black else FontWeight.Bold,
                             color = if (group.hasUnread) TextPrimary else TextSecondary
                         )
+                        receivingSimLabel(LocalContext.current, message.subscriptionId)?.let { simLabel ->
+                            Text(
+                                text = simLabel,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF67E8F9),
+                                modifier = Modifier
+                                    .background(Color(0xFF164E63).copy(alpha = 0.35f))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
                         if (message.isSpam && !message.matchedKeyword.isNullOrEmpty()) {
                             Surface(
                                 shape = RectangleShape,
@@ -1456,6 +1500,15 @@ fun InboxMessageGroupRow(
                                         fontFamily = FontFamily.Monospace,
                                         color = if (isSubSelected) Color(0xFFEF4444) else if (!subItem.raw.isRead) YellowAccent else TextMuted
                                     )
+                                    receivingSimLabel(LocalContext.current, subItem.raw.subscriptionId)?.let { simLabel ->
+                                        Text(
+                                            text = simLabel,
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF67E8F9)
+                                        )
+                                    }
                                     if (!subItem.raw.isRead) {
                                         Box(
                                             modifier = Modifier
@@ -1567,6 +1620,15 @@ fun MessageDetailModal(
                                 fontFamily = FontFamily.Monospace,
                                 color = if (message.isSpam || category == MessageCategory.OTP) YellowAccent else TextSecondary
                             )
+                            receivingSimLabel(context, message.subscriptionId)?.let { simLabel ->
+                                Text(
+                                    text = simLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF67E8F9)
+                                )
+                            }
                             Text(
                                 text = "•",
                                 fontSize = 11.sp,
@@ -2401,6 +2463,113 @@ fun TechKeywordChip(
                         tint = TextMuted,
                         modifier = Modifier.size(12.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ConversationListRow(
+    group: UiMessageGroup,
+    onClick: () -> Unit
+) {
+    val latest = group.head
+    val message = latest.raw
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp).background(DarkSurfaceVariant, CircleShape).border(1.dp, DarkBorder, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            val photo = latest.contact?.photo
+            if (photo != null) {
+                Image(bitmap = photo.asImageBitmap(), contentDescription = latest.contact.displayName ?: message.sender, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(latest.category.emoji, fontSize = 20.sp)
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(latest.contact?.displayName ?: message.sender, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(latest.formattedTime, color = TextMuted, fontSize = 11.sp)
+            }
+            Text(
+                text = (if (message.isOutgoing) "You: " else "") + message.body.replace("\\n", " "),
+                color = TextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    HorizontalDivider(color = ROW_DIVIDER_COLOR, thickness = 1.dp)
+}
+
+@Composable
+private fun ConversationThreadScreen(
+    messages: List<UiMessageItem>,
+    title: String,
+    onBack: () -> Unit,
+    onMessageRead: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+    LaunchedEffect(messages) {
+        messages.filter { !it.raw.isRead }.forEach { onMessageRead(it.raw.timestamp) }
+    }
+    Column(modifier = modifier.background(DarkBackground)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = YellowAccent)
+            }
+            Text(title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        HorizontalDivider(color = DarkBorder)
+        if (messages.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No messages in this conversation", color = TextMuted)
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages, key = { it.raw.timestamp }) { item ->
+                    val outgoing = item.raw.isOutgoing
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start
+                    ) {
+                        Column(
+                            modifier = Modifier.widthIn(max = 320.dp).background(
+                                if (outgoing) Color(0xFF254B3D) else DarkSurfaceVariant,
+                                MaterialTheme.shapes.large
+                            ).padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(item.raw.body, color = TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(item.formattedTime, color = TextMuted, fontSize = 10.sp)
+                                receivingSimLabel(LocalContext.current, item.raw.subscriptionId)?.let {
+                                    Text(it, color = Color(0xFF67E8F9), fontSize = 9.sp)
+                                }
+                                if (item.raw.isSpam) Text("SPAM", color = Color(0xFFF59E0B), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

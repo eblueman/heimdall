@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import android.telephony.SubscriptionManager
 import android.util.Log
 import com.heimdall.app.data.InspectedMessage
 import com.heimdall.app.data.PreferencesManager
@@ -41,6 +42,12 @@ class SmsReceiver : BroadcastReceiver() {
         if (messages.isNullOrEmpty()) return
 
         val sender = messages[0].displayOriginatingAddress ?: "Unknown"
+        // SmsMessage does not expose a subscriptionId property in the project's compile SDK.
+        // Read only the documented subscription-index broadcast extra; if absent, keep it unknown.
+        val subscriptionId = intent.getIntExtra(
+            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+            SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        ).takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
         val fullBodyBuilder = StringBuilder()
         for (sms in messages) {
             fullBodyBuilder.append(sms.displayMessageBody)
@@ -57,7 +64,7 @@ class SmsReceiver : BroadcastReceiver() {
             Log.d(TAG, "Heimdall is Master Inactive.")
             if (isDefault) {
                 // If default SMS app, persist to central telephony provider, log to Heimdall inbox, and notify
-                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp)
+                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp, subscriptionId)
                 val category = CategoryHelper.detectCategory(
                     sender = sender,
                     body = fullBody,
@@ -70,7 +77,8 @@ class SmsReceiver : BroadcastReceiver() {
                     isSpam = false,
                     matchedKeyword = null,
                     isRead = false,
-                    category = category.name
+                    category = category.name,
+                    subscriptionId = subscriptionId
                 )
                 prefsManager.addInspectedMessage(cleanMessage)
 
@@ -119,7 +127,8 @@ class SmsReceiver : BroadcastReceiver() {
             isSpam = isSpam,
             matchedKeyword = matchedKeyword,
             isRead = false,
-            category = category.name
+            category = category.name,
+            subscriptionId = subscriptionId
         )
         prefsManager.addInspectedMessage(inspected)
 
@@ -134,7 +143,13 @@ class SmsReceiver : BroadcastReceiver() {
             } else {
                 // Verified Clean SMS:
                 // - Write to central Telephony provider so Android & fallback SMS apps have access
-                SmsRoleHelper.writeCleanSmsToTelephonyProvider(context, sender, fullBody, timestamp)
+                SmsRoleHelper.writeCleanSmsToTelephonyProvider(
+                    context = context,
+                    sender = sender,
+                    body = fullBody,
+                    timestamp = timestamp,
+                    subscriptionId = subscriptionId
+                )
                 // - Show notification with 1-Tap OTP Copy if present
                 NotificationHelper.showInspectionNotification(
                     context = context,
