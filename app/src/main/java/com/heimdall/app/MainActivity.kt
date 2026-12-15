@@ -88,7 +88,8 @@ import java.util.*
 
 enum class AppScreen {
     INBOX,
-    SETTINGS
+    SETTINGS,
+    CONVERSATION
 }
 
 // Static, cached formatters to eliminate garbage collection churn on scroll
@@ -213,6 +214,7 @@ fun HeimdallApp(
     val messagesVersion by remember { PreferencesManager.messagesVersion }
     var isDefaultSms by remember { mutableStateOf(SmsRoleHelper.isDefaultSmsApp(context)) }
     var currentScreen by remember { mutableStateOf(AppScreen.INBOX) }
+    var selectedConversationKey by remember { mutableStateOf<String?>(null) }
     var inspectedLogs by remember { mutableStateOf(prefsManager.getInspectedMessages()) }
     var spamRulesList by remember { mutableStateOf(prefsManager.getSpamRules()) }
     var isMasterActive by remember { mutableStateOf(prefsManager.isMasterActive()) }
@@ -259,6 +261,16 @@ fun HeimdallApp(
 
     // Resolve contact identity and thumbnails off the main thread; lookups remain on-device.
     LaunchedEffect(inspectedLogs, contactsPermissionGranted) {
+        val senders = inspectedLogs.map { it.sender }.distinct()
+        contactPresentations = withContext(Dispatchers.IO) {
+            senders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
+        }
+    }
+
+    // Refresh local contact/photo cache once, five seconds after app startup.
+    LaunchedEffect(Unit) {
+        delay(5_000L)
+        withContext(Dispatchers.IO) { ContactDisplayHelper.invalidateCache() }
         val senders = inspectedLogs.map { it.sender }.distinct()
         contactPresentations = withContext(Dispatchers.IO) {
             senders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
@@ -354,8 +366,9 @@ fun HeimdallApp(
         }
     }
 
-    BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
+    BackHandler(enabled = currentScreen != AppScreen.INBOX) {
         currentScreen = AppScreen.INBOX
+        selectedConversationKey = null
     }
 
     // Standardized Message Preview Modal
@@ -494,6 +507,7 @@ fun HeimdallApp(
                         defaultSmsLauncher.launch(SmsRoleHelper.createDefaultSmsIntent(context))
                     },
                     onOpenSettings = { currentScreen = AppScreen.SETTINGS },
+                    onOpenConversation = { key -> selectedConversationKey = key; currentScreen = AppScreen.CONVERSATION },
                     onSelectMessage = { message ->
                         prefsManager.markMessageAsRead(message.timestamp)
                         NotificationHelper.cancelNotification(context, message.timestamp)
@@ -523,6 +537,22 @@ fun HeimdallApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                )
+            }
+            AppScreen.CONVERSATION -> {
+                val conversationMessages = uiMessages.filter { item ->
+                    val key = item.contact?.conversationKey ?: ("number:" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(item.raw.sender).ifBlank { item.raw.sender.trim().lowercase() })
+                    key == selectedConversationKey
+                }.sortedBy { it.raw.timestamp }
+                ConversationThreadScreen(
+                    messages = conversationMessages,
+                    title = conversationMessages.lastOrNull()?.contact?.displayName ?: conversationMessages.lastOrNull()?.raw?.sender ?: "Conversation",
+                    onBack = { currentScreen = AppScreen.INBOX; selectedConversationKey = null },
+                    onMessageRead = { timestamp ->
+                        prefsManager.markMessageAsRead(timestamp)
+                        inspectedLogs = prefsManager.getInspectedMessages()
+                    },
+                    modifier = Modifier.fillMaxSize().padding(innerPadding)
                 )
             }
             AppScreen.SETTINGS -> {
@@ -597,6 +627,7 @@ fun InboxScreen(
     isDefaultSms: Boolean,
     onRequestDefaultSms: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenConversation: (String) -> Unit,
     onSelectMessage: (InspectedMessage) -> Unit,
     onDeleteMessages: (Set<Long>) -> Unit,
     onMarkAllAsRead: () -> Unit,
@@ -1082,42 +1113,11 @@ fun InboxScreen(
                     val isAnySelected = group.allTimestamps.any { it in selectedTimestamps }
                     val isAllSelected = group.allTimestamps.all { it in selectedTimestamps }
 
-                    InboxMessageGroupRow(
+                    ConversationListRow(
                         group = group,
-                        isExpanded = isExpanded,
-                        isAnySelected = isAnySelected,
-                        isAllSelected = isAllSelected,
-                        selectedTimestamps = selectedTimestamps,
-                        isSelectionMode = isSelectionMode,
-                        onSelectMessage = onSelectMessage,
-                        onToggleExpand = {
-                            expandedGroupTimestamps = if (isExpanded) {
-                                expandedGroupTimestamps - group.head.raw.timestamp
-                            } else {
-                                expandedGroupTimestamps + group.head.raw.timestamp
-                            }
-                        },
-                        onToggleSelectGroup = {
-                            selectedTimestamps = if (isAnySelected) {
-                                selectedTimestamps - group.allTimestamps.toSet()
-                            } else {
-                                selectedTimestamps + group.allTimestamps.toSet()
-                            }
-                        },
-                        onToggleSelectTimestamp = { timestamp ->
-                            selectedTimestamps = if (timestamp in selectedTimestamps) {
-                                selectedTimestamps - timestamp
-                            } else {
-                                selectedTimestamps + timestamp
-                            }
-                        },
-                        onLongClickGroup = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            selectedTimestamps = if (isAnySelected) {
-                                selectedTimestamps - group.allTimestamps.toSet()
-                            } else {
-                                selectedTimestamps + group.allTimestamps.toSet()
-                            }
+                        onClick = {
+                            val key = group.head.contact?.conversationKey ?: ("number:" + com.heimdall.app.util.SenderRuleHelper.normalizeAddress(group.head.raw.sender).ifBlank { group.head.raw.sender.trim().lowercase() })
+                            onOpenConversation(key)
                         }
                     )
                     HorizontalDivider(color = ROW_DIVIDER_COLOR, thickness = 1.dp)
