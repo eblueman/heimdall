@@ -20,7 +20,8 @@ data class InspectedMessage(
     val matchedKeyword: String?,
     val isRead: Boolean = false,
     val category: String = "CHAT",
-    val subscriptionId: Int? = null
+    val subscriptionId: Int? = null,
+    val isOutgoing: Boolean = false
 )
 
 data class SpamRule(
@@ -434,7 +435,8 @@ class PreferencesManager(context: Context) {
                             matchedKeyword = if (keyword.isNullOrEmpty()) null else keyword,
                             isRead = obj.optBoolean("isRead", false),
                             category = category,
-                            subscriptionId = obj.optInt("subscriptionId", -1).takeIf { it >= 0 }
+                            subscriptionId = obj.optInt("subscriptionId", -1).takeIf { it >= 0 },
+                            isOutgoing = obj.optBoolean("isOutgoing", false)
                         )
                     )
                 }
@@ -463,6 +465,7 @@ class PreferencesManager(context: Context) {
                         put("isRead", item.isRead)
                         put("category", item.category)
                         put("subscriptionId", item.subscriptionId ?: -1)
+                        put("isOutgoing", item.isOutgoing)
                     }
                     jsonArray.put(obj)
                 }
