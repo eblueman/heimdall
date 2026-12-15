@@ -124,10 +124,11 @@ object SmsRoleHelper {
                 Telephony.Sms.BODY,
                 Telephony.Sms.DATE,
                 Telephony.Sms.READ,
+                Telephony.Sms.TYPE,
                 Telephony.Sms.SUBSCRIPTION_ID
             )
             val cursor = context.contentResolver.query(
-                Telephony.Sms.Inbox.CONTENT_URI,
+                Telephony.Sms.CONTENT_URI,
                 projection,
                 null,
                 null,
@@ -138,6 +139,7 @@ object SmsRoleHelper {
                 val bodyIndex = it.getColumnIndex(Telephony.Sms.BODY)
                 val dateIndex = it.getColumnIndex(Telephony.Sms.DATE)
                 val readIndex = it.getColumnIndex(Telephony.Sms.READ)
+                val typeIndex = it.getColumnIndex(Telephony.Sms.TYPE)
                 val subscriptionIdIndex = it.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
 
                 var count = 0
@@ -146,6 +148,11 @@ object SmsRoleHelper {
                     val body = if (bodyIndex != -1) it.getString(bodyIndex) ?: "" else ""
                     val timestamp = if (dateIndex != -1) it.getLong(dateIndex) else System.currentTimeMillis()
                     val isRead = if (readIndex != -1) it.getInt(readIndex) == 1 else true
+                    val messageType = if (typeIndex != -1) it.getInt(typeIndex) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val isOutgoing = messageType == Telephony.Sms.MESSAGE_TYPE_SENT ||
+                        messageType == Telephony.Sms.MESSAGE_TYPE_QUEUED ||
+                        messageType == Telephony.Sms.MESSAGE_TYPE_FAILED ||
+                        messageType == Telephony.Sms.MESSAGE_TYPE_OUTBOX
                     val subscriptionId = if (subscriptionIdIndex != -1 && !it.isNull(subscriptionIdIndex)) {
                         it.getInt(subscriptionIdIndex).takeIf { id -> id >= 0 }
                     } else null
@@ -168,7 +175,8 @@ object SmsRoleHelper {
                             matchedKeyword = matchedKeyword,
                             isRead = true, // Initial imported messages are always marked as read
                             category = category,
-                            subscriptionId = subscriptionId
+                            subscriptionId = subscriptionId,
+                            isOutgoing = isOutgoing
                         )
                     )
                     count++
