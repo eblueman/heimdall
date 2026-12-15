@@ -2466,3 +2466,110 @@ fun TechKeywordChip(
         }
     }
 }
+
+
+@Composable
+private fun ConversationListRow(
+    group: UiMessageGroup,
+    onClick: () -> Unit
+) {
+    val latest = group.head
+    val message = latest.raw
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp).background(DarkSurfaceVariant, CircleShape).border(1.dp, DarkBorder, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            val photo = latest.contact?.photo
+            if (photo != null) {
+                Image(bitmap = photo.asImageBitmap(), contentDescription = latest.contact.displayName ?: message.sender, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(latest.category.emoji, fontSize = 20.sp)
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(latest.contact?.displayName ?: message.sender, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(latest.formattedTime, color = TextMuted, fontSize = 11.sp)
+            }
+            Text(
+                text = (if (message.isOutgoing) "You: " else "") + message.body.replace("\\n", " "),
+                color = TextSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    HorizontalDivider(color = ROW_DIVIDER_COLOR, thickness = 1.dp)
+}
+
+@Composable
+private fun ConversationThreadScreen(
+    messages: List<UiMessageItem>,
+    title: String,
+    onBack: () -> Unit,
+    onMessageRead: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    }
+    LaunchedEffect(messages) {
+        messages.filter { !it.raw.isRead }.forEach { onMessageRead(it.raw.timestamp) }
+    }
+    Column(modifier = modifier.background(DarkBackground)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = YellowAccent)
+            }
+            Text(title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        HorizontalDivider(color = DarkBorder)
+        if (messages.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No messages in this conversation", color = TextMuted)
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages, key = { it.raw.timestamp }) { item ->
+                    val outgoing = item.raw.isOutgoing
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start
+                    ) {
+                        Column(
+                            modifier = Modifier.widthIn(max = 320.dp).background(
+                                if (outgoing) Color(0xFF254B3D) else DarkSurfaceVariant,
+                                MaterialTheme.shapes.large
+                            ).padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(item.raw.body, color = TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(item.formattedTime, color = TextMuted, fontSize = 10.sp)
+                                receivingSimLabel(LocalContext.current, item.raw.subscriptionId)?.let {
+                                    Text(it, color = Color(0xFF67E8F9), fontSize = 9.sp)
+                                }
+                                if (item.raw.isSpam) Text("SPAM", color = Color(0xFFF59E0B), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
