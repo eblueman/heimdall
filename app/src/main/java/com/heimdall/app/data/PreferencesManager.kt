@@ -232,11 +232,11 @@ class PreferencesManager(context: Context) {
     }
 
     fun hasImportedFullSms(): Boolean {
-        return prefs.getBoolean("has_imported_full_sms_v2", false)
+        return prefs.getBoolean("has_imported_full_sms_v3", false)
     }
 
     fun setImportedFullSms(imported: Boolean) {
-        prefs.edit().putBoolean("has_imported_full_sms_v2", imported).apply()
+        prefs.edit().putBoolean("has_imported_full_sms_v3", imported).apply()
     }
 
     fun importInitialMessages(imported: List<InspectedMessage>) {
