@@ -270,10 +270,12 @@ fun HeimdallApp(
     // Refresh local contact/photo cache once, five seconds after app startup.
     LaunchedEffect(Unit) {
         delay(5_000L)
-        withContext(Dispatchers.IO) { ContactDisplayHelper.invalidateCache() }
-        val senders = inspectedLogs.map { it.sender }.distinct()
+        ContactDisplayHelper.invalidateCache()
+        val latestSenders = withContext(Dispatchers.IO) {
+            prefsManager.getInspectedMessages().map { it.sender }.distinct()
+        }
         contactPresentations = withContext(Dispatchers.IO) {
-            senders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
+            latestSenders.associateWith { sender -> ContactDisplayHelper.resolve(context, sender) }
         }
     }
 
